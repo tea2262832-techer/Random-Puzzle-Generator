@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>オリジナルパズルメーカー</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            background-color: #f3f4f6;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            user-select: none;
+            overflow-y: auto; 
+        }
+        #game-screen {
+            display: none;
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            background-color: #1f2937;
+            overflow: hidden; /* パズル画面全体はスクロールさせない */
+            display: flex; /* flexboxで左右に分割 */
+        }
+        /* 左側領域（ボードとお手本） */
+        #left-area {
+            flex: 1; /* 残りの幅をすべて使用 */
+            position: relative;
+        }
+        /* 右側領域（ピース置き場） */
+        #right-tray-container {
+            width: 22%; /* 30%から縮小してパズル画面を拡大 */
+            min-width: 220px; /* 300pxから縮小 */
+            max-width: 280px; /* 最大幅を制限して左側を広く確保 */
+            height: 100vh;
+            background-color: #374151; /* 少し明るいグレー */
+            border-left: 2px solid #4b5563;
+            overflow-y: auto; /* ここだけ縦スクロール可能に */
+            position: relative;
+        }
+        /* Canvasは画面全体を覆う（クリック判定とドラッグ描画のため） */
+        canvas {
+            display: block;
+            position: absolute;
+            top: 0;
+            left: 0;
+            pointer-events: none; /* DOM要素の操作を妨げないようにする */
+            z-index: 10;
+        }
+        .clear-animation {
+            animation: popIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+        }
+        @keyframes popIn {
+            0% { transform: scale(0.5); opacity: 0; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- ==================== 設定画面 ==================== -->
+    <div id="setup-screen" class="min-h-screen flex items-center justify-center p-4">
+        <div class="bg-white rounded-xl shadow-2xl p-8 max-w-md w-full">
+            <h1 class="text-3xl font-bold text-center text-gray-800 mb-6">パズルメーカー</h1>
+            
+            <div class="mb-6">
+                <label class="block text-gray-700 font-semibold mb-2">1. 画像を選択</label>
+                <input type="file" id="image-upload" accept="image/*" 
+                       class="block w-full text-sm text-gray-500
+                              file:mr-4 file:py-2 file:px-4
+                              file:rounded-md file:border-0
+                              file:text-sm file:font-semibold
+                              file:bg-blue-50 file:text-blue-700
+                              hover:file:bg-blue-100 cursor-pointer">
+                <div id="preview-container" class="mt-4 hidden">
+                    <img id="image-preview" class="max-h-48 mx-auto rounded shadow-sm border border-gray-200">
+                </div>
+            </div>
+
+            <div class="mb-8">
+                <label class="block text-gray-700 font-semibold mb-2">2. 難易度を選択</label>
+                <select id="difficulty-select" class="w-full border border-gray-300 rounded-lg shadow-sm focus:ring focus:ring-blue-200 focus:border-blue-500 p-3 text-lg bg-gray-50 cursor-pointer">
+                    <option value="5,6">簡単 (5×6 / 30ピース)</option>
+                    <option value="7,9">少し簡単 (7×9 / 63ピース)</option>
+                    <option value="9,11" selected>普通 (9×11 / 99ピース)</option>
+                    <option value="13,15">少し難しい (13×15 / 195ピース)</option>
+                    <option value="15,17">難しい (15×17 / 255ピース)</option>
+                </select>
+                <p class="text-xs text-gray-400 mt-2">※画像の縦横比に合わせて、縦横の分割数は自動で向きが調整されます。</p>
+            </div>
+
+            <!-- ★追加: 続きから遊ぶボタン -->
+            <button id="continue-btn" style="display: none;" class="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-4 rounded-lg transition duration-200 shadow-md mb-4">
+                前回の続きから遊ぶ
+            </button>
+
+            <button id="create-btn" disabled 
+                    class="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-bold py-3 px-4 rounded-lg transition duration-200 shadow-md">
+                パズルを作成して遊ぶ
+            </button>
+        </div>
+    </div>
+
+    <!-- ==================== パズル画面 ==================== -->
+    <div id="game-screen" style="display: none;"> <!-- 初期状態で非表示にするためのstyleを追加 -->
+        
+        <!-- 左側領域 -->
+        <div id="left-area">
+            <!-- UIオーバーレイ -->
+            <button id="back-btn" class="absolute top-4 left-4 bg-white/90 hover:bg-white text-gray-800 font-semibold py-2 px-4 border border-gray-400 rounded shadow z-50">
+                ← 設定に戻る
+            </button>
+
+            <!-- お手本画像パネル（左上に移動し、拡大率をアップ） -->
+            <div id="reference-panel" class="absolute top-20 left-4 bg-white/90 p-2 rounded shadow-lg border border-gray-300 z-50 transition-transform transform origin-top-left hover:scale-[3] cursor-pointer">
+                <div class="text-[10px] text-gray-600 text-center font-bold mb-1">お手本 (ホバーで拡大)</div>
+                <img id="reference-game-image" class="max-w-[150px] max-h-[150px] object-contain mx-auto border border-gray-200">
+            </div>
+        </div>
+
+        <!-- 右側領域（ピース置き場：スクロール可能） -->
+        <div id="right-tray-container">
+            <!-- スクロール高さを確保するためのダミー要素（JavaScriptで高さを設定） -->
+            <div id="tray-scroll-content"></div>
+        </div>
+
+        <!-- Canvas -->
+        <canvas id="puzzle-canvas"></canvas>
+        
+        <div id="clear-message" class="hidden absolute inset-0 flex flex-col items-center justify-center pointer-events-none bg-black/60 backdrop-blur-sm z-[100]">
+            <h1 class="text-7xl font-bold text-yellow-400 drop-shadow-[0_5px_5px_rgba(0,0,0,0.8)] clear-animation mb-8">CLEAR!</h1>
+            <button id="play-again-btn" class="pointer-events-auto bg-yellow-400 hover:bg-yellow-500 text-black font-bold py-3 px-8 rounded-full shadow-lg transition transform hover:scale-105">
+                もう一度遊ぶ
+            </button>
+        </div>
+    </div>
+
+    <!-- ==================== JavaScript ロジック ==================== -->
+    <script>
+        const setupScreen = document.getElementById('setup-screen');
+        const gameScreen = document.getElementById('game-screen');
+        const imageUpload = document.getElementById('image-upload');
+        const imagePreview = document.getElementById('image-preview');
+        const previewContainer = document.getElementById('preview-container');
+        const difficultySelect = document.getElementById('difficulty-select');
+        const createBtn = document.getElementById('create-btn');
+        const continueBtn = document.getElementById('continue-btn'); // 追加
+        const backBtn = document.getElementById('back-btn');
+        const clearMessage = document.getElementById('clear-message');
+        const playAgainBtn = document.getElementById('play-again-btn');
+        const referenceGameImage = document.getElementById('reference-game-image');
+        
+        const canvas = document.getElementById('puzzle-canvas');
+        const ctx = canvas.getContext('2d');
+        const rightTrayContainer = document.getElementById('right-tray-container');
+        const trayScrollContent = document.getElementById('tray-scroll-content');
+        const leftArea = document.getElementById('left-area');
+
+        let originalImage = null;
+        let pieces = [];
+        let board = {};
+        let tray = {}; 
+        let draggingPiece = null;
+        let dragOffsetX = 0;
+        let dragOffsetY = 0;
+        let animationId = null;
+
+        // セーブデータ用の状態保持
+        const SAVE_KEY = 'puzzle_save_data';
+        let currentShortSide = 0;
+        let currentLongSide = 0;
+
+        // 起動時にセーブデータがあるかチェック
+        window.addEventListener('DOMContentLoaded', () => {
+            if (localStorage.getItem(SAVE_KEY)) {
+                continueBtn.style.display = 'block';
+            }
+        });
+
+        continueBtn.addEventListener('click', loadGame);
+
+        imageUpload.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const img = new Image();
+                    img.onload = () => {
+                        // localStorage容量制限対策：画像をリサイズ＆JPEG圧縮
+                        const tempCanvas = document.createElement('canvas');
+                        const maxSize = 1200; // 長辺を最大1200pxに制限
+                        let width = img.width;
+                        let height = img.height;
+                        if (width > maxSize || height > maxSize) {
+                            if (width > height) {
+                                height = Math.round(height * maxSize / width);
+                                width = maxSize;
+                            } else {
+                                width = Math.round(width * maxSize / height);
+                                height = maxSize;
+                            }
+                        }
+                        tempCanvas.width = width;
+                        tempCanvas.height = height;
+                        const tempCtx = tempCanvas.getContext('2d');
+                        tempCtx.drawImage(img, 0, 0, width, height);
+                        const dataUrl = tempCanvas.toDataURL('image/jpeg', 0.8);
+
+                        const finalImg = new Image();
+                        finalImg.onload = () => {
+                            originalImage = finalImg;
+                            imagePreview.src = finalImg.src;
+                            previewContainer.classList.remove('hidden');
+                            createBtn.disabled = false;
+                        };
+                        finalImg.src = dataUrl;
+                    };
+                    img.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        createBtn.addEventListener('click', () => {
+            // 新規作成時は古いセーブデータを消去
+            localStorage.removeItem(SAVE_KEY);
+            continueBtn.style.display = 'none';
+            const [shortSide, longSide] = difficultySelect.value.split(',').map(Number);
+            startGame(originalImage, shortSide, longSide);
+        });
+
+        backBtn.addEventListener('click', () => {
+            cancelAnimationFrame(animationId);
+            gameScreen.style.display = 'none';
+            setupScreen.style.display = 'flex';
+            document.body.style.overflow = 'auto'; 
+            clearMessage.classList.add('hidden');
+            // セーブデータがあればボタンを表示
+            if (localStorage.getItem(SAVE_KEY)) {
+                continueBtn.style.display = 'block';
+            }
+        });
+
+        playAgainBtn.addEventListener('click', () => {
+            clearMessage.classList.add('hidden');
+            localStorage.removeItem(SAVE_KEY);
+            const [shortSide, longSide] = difficultySelect.value.split(',').map(Number);
+            startGame(originalImage, shortSide, longSide);
+        });
+
+        // --- セーブ＆ロード関数 ---
+        function saveGame() {
+            if (!originalImage || currentShortSide === 0) return;
+            const saveData = {
+                imageSrc: originalImage.src,
+                shortSide: currentShortSide,
+                longSide: currentLongSide,
+                difficultyValue: difficultySelect.value,
+                piecesState: pieces.map(p => ({
+                    id: p.id,
+                    boardC: p.boardC,
+                    boardR: p.boardR
+                }))
+            };
+            try {
+                localStorage.setItem(SAVE_KEY, JSON.stringify(saveData));
+            } catch (e) {
+                console.warn('セーブに失敗しました（容量オーバーの可能性）', e);
+            }
+        }
+
+        function loadGame() {
+            const saved = localStorage.getItem(SAVE_KEY);
+            if (!saved) return;
+            const data = JSON.parse(saved);
+            
+            const img = new Image();
+            img.onload = () => {
+                originalImage = img;
+                difficultySelect.value = data.difficultyValue;
+                imagePreview.src = img.src;
+                previewContainer.classList.remove('hidden');
+                createBtn.disabled = false;
+                
+                // ゲームを再構築し、ピースの状態を適用
+                startGame(img, data.shortSide, data.longSide, data.piecesState);
+            };
+            img.src = data.imageSrc;
+        }
+
+        // --------------------------------------------------------
+        // ゲーム初期化（引数に savedPiecesState を追加）
+        // --------------------------------------------------------
+        function startGame(img, shortSide, longSide, savedPiecesState = null) {
+            currentShortSide = shortSide;
+            currentLongSide = longSide;
+            
+            setupScreen.style.display = 'none';
+            gameScreen.style.display = 'flex'; // flexboxにする
+            document.body.style.overflow = 'hidden'; // 設定画面のスクロールを禁止（ゲーム画面は内部でスクロール）
+            clearMessage.classList.add('hidden');
+
+            // キャンバスサイズを画面全体に設定
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+
+            // お手本画像をセット
+            referenceGameImage.src = img.src;
+
+            // --- 画像の向きに合わせて分割数を決定 ---
+            let cols, rows;
+            if (img.width >= img.height) {
+                cols = longSide;  
+                rows = shortSide;
+            } else {
+                cols = shortSide; 
+                rows = longSide;
+            }
+
+            // --- ボード（枠）の計算（左側領域内に配置） ---
+            const leftAreaRect = leftArea.getBoundingClientRect();
+            
+            // 左側領域の中で、お手本パネルの余白(約200px)を避けてサイズを決定
+            const panelWidth = 200;
+            const availableWidth = leftAreaRect.width - panelWidth;
+            
+            const maxBoardWidth = availableWidth * 0.95;
+            const maxBoardHeight = leftAreaRect.height * 0.85; 
+            const imgRatio = img.width / img.height;
+            
+            let bWidth = maxBoardWidth;
+            let bHeight = bWidth / imgRatio;
+            if (bHeight > maxBoardHeight) {
+                bHeight = maxBoardHeight;
+                bWidth = bHeight * imgRatio;
+            }
+            
+            board.width = bWidth;
+            board.height = bHeight;
+            // 左側領域の右寄りに配置 (X座標は絶対座標)
+            board.x = leftAreaRect.left + panelWidth + (availableWidth - bWidth) / 2;
+            board.y = (leftAreaRect.height - bHeight) / 2; 
+
+            board.cols = cols;
+            board.rows = rows;
+            board.pieceWidth = bWidth / cols;
+            board.pieceHeight = bHeight / rows;
+
+            // --- ピース置き場（右側領域）の計算 ---
+            const trayRect = rightTrayContainer.getBoundingClientRect();
+            tray.x = trayRect.left;
+            tray.width = trayRect.width;
+            
+            const margin = 15; 
+            const slotWidth = board.pieceWidth + margin;
+            const slotHeight = board.pieceHeight + margin;
+
+            // トレイ内で1行に何個置けるか（★最大3個に制限）
+            const colsInTray = Math.min(3, Math.max(1, Math.floor((tray.width - margin * 2) / slotWidth)));
+            
+            // トレイ内の開始X座標（中央寄せ、絶対座標）
+            const trayStartX = tray.x + (tray.width - colsInTray * slotWidth) / 2 + margin / 2;
+            const trayStartY = margin; 
+
+            // --- ピースの生成 ---
+            pieces = [];
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    let sx = (c / cols) * img.width;
+                    let sy = (r / rows) * img.height;
+                    let sw = img.width / cols;
+                    let sh = img.height / rows;
+                    
+                    pieces.push({
+                        id: `${c}-${r}`,
+                        sx: sx, sy: sy, sw: sw, sh: sh,
+                        correctC: c, correctR: r, 
+                        boardC: -1, boardR: -1,
+                        trayBaseX: 0, 
+                        trayBaseY: 0
+                    });
+                }
+            }
+
+            if (savedPiecesState) {
+                // セーブデータがある場合の復元処理
+                let unplacedTrayIndex = 0;
+                
+                savedPiecesState.forEach(savedP => {
+                    const p = pieces.find(piece => piece.id === savedP.id);
+                    if (p) {
+                        p.boardC = savedP.boardC;
+                        p.boardR = savedP.boardR;
+                        
+                        if (p.boardC !== -1) {
+                            // ボード上に配置されていたピースの座標を復元
+                            p.x = board.x + p.boardC * board.pieceWidth;
+                            p.y = board.y + p.boardR * board.pieceHeight;
+                        }
+                    }
+                });
+
+                // ボードに配置されていないピースだけをトレイに綺麗に並べ直す
+                pieces.filter(p => p.boardC === -1).forEach(p => {
+                    let trayC = unplacedTrayIndex % colsInTray;
+                    let trayR = Math.floor(unplacedTrayIndex / colsInTray);
+                    p.trayBaseX = trayStartX + trayC * slotWidth;
+                    p.trayBaseY = trayStartY + trayR * slotHeight;
+                    p.x = p.trayBaseX;
+                    p.y = p.trayBaseY;
+                    unplacedTrayIndex++;
+                });
+
+                // トレイの高さを未配置ピースの数に合わせて再計算
+                const trayRows = Math.ceil(unplacedTrayIndex / colsInTray);
+                const trayContentHeight = trayStartY + (trayRows * slotHeight) + margin;
+                trayScrollContent.style.height = `${trayContentHeight}px`;
+
+            } else {
+                // 新規開始の場合の処理（シャッフルして全ピースをトレイへ）
+                shuffleArray(pieces);
+                pieces.forEach((p, index) => {
+                    let trayC = index % colsInTray;
+                    let trayR = Math.floor(index / colsInTray);
+                    p.trayBaseX = trayStartX + trayC * slotWidth;
+                    p.trayBaseY = trayStartY + trayR * slotHeight;
+                    p.x = p.trayBaseX;
+                    p.y = p.trayBaseY;
+                });
+
+                const totalPieces = cols * rows;
+                const trayRows = Math.ceil(totalPieces / colsInTray);
+                const trayContentHeight = trayStartY + (trayRows * slotHeight) + margin;
+                trayScrollContent.style.height = `${trayContentHeight}px`;
+            }
+
+            // イベントリスナーは document に付与する
+            document.removeEventListener('mousedown', onMouseDown);
+            document.removeEventListener('mousemove', onMouseMove);
+            document.removeEventListener('mouseup', onMouseUp);
+            document.addEventListener('mousedown', onMouseDown);
+            document.addEventListener('mousemove', onMouseMove);
+            document.addEventListener('mouseup', onMouseUp);
+
+            // トレイのスクロールイベント
+            rightTrayContainer.addEventListener('scroll', onTrayScroll);
+
+            if (animationId) cancelAnimationFrame(animationId);
+            gameLoop();
+        }
+
+        // 配列シャッフル用ヘルパー関数
+        function shuffleArray(array) {
+            for (let i = array.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [array[i], array[j]] = [array[j], array[i]];
+            }
+        }
+
+        // トレイがスクロールされた時の処理
+        function onTrayScroll() {
+            const scrollY = rightTrayContainer.scrollTop;
+            // トレイにあるピースのY座標をスクロール量に応じて更新
+            pieces.forEach(p => {
+                if (p.boardC === -1 && p !== draggingPiece) {
+                    p.y = p.trayBaseY - scrollY;
+                }
+            });
+        }
+
+        // --------------------------------------------------------
+        // マウス操作（ドラッグ＆ドロップ、スナップ処理）
+        // --------------------------------------------------------
+        function onMouseDown(e) {
+            // UI操作の邪魔をしないように、ボタンやパネルがクリックされた場合は除外
+            if (e.target.closest('button') || e.target.closest('#reference-panel')) return;
+
+            // スクロールバーのクリックを判定して無視する（簡易的な判定）
+            const trayRect = rightTrayContainer.getBoundingClientRect();
+            if (e.clientX > trayRect.right - 20) return;
+
+            const mouseX = e.clientX;
+            const mouseY = e.clientY;
+
+            for (let i = pieces.length - 1; i >= 0; i--) {
+                let p = pieces[i];
+                // ピースが見えている範囲にあるか判定
+                // トレイにあるピースで、スクロールで見えない位置にある場合は判定しない
+                if (p.boardC === -1) {
+                    if (p.y + board.pieceHeight < 0 || p.y > window.innerHeight) continue;
+                }
+
+                if (mouseX >= p.x && mouseX <= p.x + board.pieceWidth &&
+                    mouseY >= p.y && mouseY <= p.y + board.pieceHeight) {
+                    
+                    draggingPiece = p;
+                    dragOffsetX = mouseX - p.x;
+                    dragOffsetY = mouseY - p.y;
+                    
+                    draggingPiece.prevX = p.x;
+                    draggingPiece.prevY = p.y;
+                    draggingPiece.prevBoardC = p.boardC;
+                    draggingPiece.prevBoardR = p.boardR;
+                    
+                    pieces.splice(i, 1);
+                    pieces.push(draggingPiece);
+                    
+                    gameScreen.style.cursor = 'grabbing';
+                    break;
+                }
+            }
+        }
+
+        function onMouseMove(e) {
+            if (draggingPiece) {
+                const mouseX = e.clientX;
+                const mouseY = e.clientY;
+                
+                draggingPiece.x = mouseX - dragOffsetX;
+                draggingPiece.y = mouseY - dragOffsetY;
+            } else {
+                let hovered = false;
+                const mouseX = e.clientX;
+                const mouseY = e.clientY;
+                
+                // スクロールバー上はホバー判定しない
+                const trayRect = rightTrayContainer.getBoundingClientRect();
+                if (mouseX <= trayRect.right - 20) {
+                    for (let i = pieces.length - 1; i >= 0; i--) {
+                        let p = pieces[i];
+                        if (p.boardC === -1 && (p.y + board.pieceHeight < 0 || p.y > window.innerHeight)) continue;
+
+                        if (mouseX >= p.x && mouseX <= p.x + board.pieceWidth && mouseY >= p.y && mouseY <= p.y + board.pieceHeight) {
+                            hovered = true;
+                            break;
+                        }
+                    }
+                }
+                gameScreen.style.cursor = hovered ? 'grab' : '';
+            }
+        }
+
+        function onMouseUp(e) {
+            if (draggingPiece) {
+                gameScreen.style.cursor = '';
+                
+                const cx = draggingPiece.x + board.pieceWidth / 2;
+                const cy = draggingPiece.y + board.pieceHeight / 2;
+
+                // 1. ボード内（左側）にドロップされたか判定
+                if (cx >= board.x && cx <= board.x + board.width &&
+                    cy >= board.y && cy <= board.y + board.height) {
+                    
+                    const targetC = Math.floor((cx - board.x) / board.pieceWidth);
+                    const targetR = Math.floor((cy - board.y) / board.pieceHeight);
+                    
+                    const existingPiece = pieces.find(p => p !== draggingPiece && p.boardC === targetC && p.boardR === targetR);
+                    
+                    if (existingPiece) {
+                        // 【スワップ機能】
+                        existingPiece.boardC = draggingPiece.prevBoardC;
+                        existingPiece.boardR = draggingPiece.prevBoardR;
+                        if (existingPiece.boardC === -1) {
+                            // トレイに戻る場合、スクロール位置を再計算
+                            const scrollY = rightTrayContainer.scrollTop;
+                            existingPiece.y = existingPiece.trayBaseY - scrollY;
+                            existingPiece.x = existingPiece.trayBaseX;
+                        } else {
+                            existingPiece.x = draggingPiece.prevX;
+                            existingPiece.y = draggingPiece.prevY;
+                        }
+                    }
+
+                    draggingPiece.x = board.x + targetC * board.pieceWidth;
+                    draggingPiece.y = board.y + targetR * board.pieceHeight;
+                    draggingPiece.boardC = targetC;
+                    draggingPiece.boardR = targetR;
+
+                } 
+                // 2. 右側のトレイ領域にドロップされたか判定
+                else if (cx >= tray.x) {
+                    // トレイ内に戻す
+                    draggingPiece.boardC = -1;
+                    draggingPiece.boardR = -1;
+                    const scrollY = rightTrayContainer.scrollTop;
+                    draggingPiece.x = draggingPiece.trayBaseX;
+                    draggingPiece.y = draggingPiece.trayBaseY - scrollY;
+                }
+                else {
+                    // 3. それ以外の場所なら元の場所に戻す
+                    draggingPiece.boardC = draggingPiece.prevBoardC;
+                    draggingPiece.boardR = draggingPiece.prevBoardR;
+                    if (draggingPiece.boardC === -1) {
+                         const scrollY = rightTrayContainer.scrollTop;
+                         draggingPiece.x = draggingPiece.trayBaseX;
+                         draggingPiece.y = draggingPiece.trayBaseY - scrollY;
+                    } else {
+                        draggingPiece.x = draggingPiece.prevX;
+                        draggingPiece.y = draggingPiece.prevY;
+                    }
+                }
+                
+                draggingPiece = null;
+                
+                // ★ドロップ時に自動セーブ
+                saveGame();
+                
+                checkClear();
+            }
+        }
+
+        function checkClear() {
+            // すべてのピースが「自分の正解の列・行」に配置されているか確認
+            const isClear = pieces.every(p => p.boardC === p.correctC && p.boardR === p.correctR);
+            if (isClear) {
+                clearMessage.classList.remove('hidden');
+                // クリアしたらセーブデータを消す
+                localStorage.removeItem(SAVE_KEY);
+                continueBtn.style.display = 'none';
+            }
+        }
+
+        // --------------------------------------------------------
+        // 描画ループ
+        // --------------------------------------------------------
+        function gameLoop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawBoard();
+            drawPieces();
+            animationId = requestAnimationFrame(gameLoop);
+        }
+
+        function drawBoard() {
+            // 背景枠
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+            ctx.fillRect(board.x, board.y, board.width, board.height);
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(board.x, board.y, board.width, board.height);
+
+            // マス目のガイド線
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+            ctx.lineWidth = 1;
+            for (let r = 1; r < board.rows; r++) {
+                ctx.beginPath();
+                ctx.moveTo(board.x, board.y + r * board.pieceHeight);
+                ctx.lineTo(board.x + board.width, board.y + r * board.pieceHeight);
+                ctx.stroke();
+            }
+            for (let c = 1; c < board.cols; c++) {
+                ctx.beginPath();
+                ctx.moveTo(board.x + c * board.pieceWidth, board.y);
+                ctx.lineTo(board.x + c * board.pieceWidth, board.y + board.height);
+                ctx.stroke();
+            }
+        }
+
+        function drawPieces() {
+            pieces.forEach(p => {
+                // トレイにあり、かつ画面外（スクロール外）にあるピースは描画をスキップして軽量化
+                if (p.boardC === -1 && p !== draggingPiece) {
+                    if (p.y + board.pieceHeight < 0 || p.y > window.innerHeight) {
+                        return; 
+                    }
+                }
+
+                ctx.save();
+                
+                // トレイ領域（右側）にあるピースは、クリッピングしてトレイ領域からはみ出ないように描画
+                if (p.boardC === -1 && p !== draggingPiece) {
+                    ctx.beginPath();
+                    ctx.rect(tray.x, 0, tray.width, window.innerHeight);
+                    ctx.clip();
+                }
+
+                if (p === draggingPiece) {
+                    // ドラッグ中の影
+                    ctx.shadowColor = 'rgba(0,0,0,0.8)';
+                    ctx.shadowBlur = 20;
+                    ctx.shadowOffsetX = 8;
+                    ctx.shadowOffsetY = 8;
+                } else if (p.boardC !== -1) {
+                    // ボード上に置かれたピースの影（少し平たく）
+                    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+                    ctx.shadowBlur = 3;
+                    ctx.shadowOffsetX = 1;
+                    ctx.shadowOffsetY = 1;
+                } else {
+                    // ピース置き場の影
+                    ctx.shadowColor = 'rgba(0,0,0,0.3)';
+                    ctx.shadowBlur = 5;
+                    ctx.shadowOffsetX = 3;
+                    ctx.shadowOffsetY = 3;
+                }
+
+                // 画像描画
+                ctx.drawImage(
+                    originalImage, 
+                    p.sx, p.sy, p.sw, p.sh, 
+                    p.x, p.y, board.pieceWidth, board.pieceHeight
+                );
+                
+                ctx.restore();
+
+                // 縁取り（正解位置にあるピースは少し目立たなくする工夫）
+                if (p.boardC === p.correctC && p.boardR === p.correctR) {
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+                } else {
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+                }
+                ctx.lineWidth = 1;
+                ctx.strokeRect(p.x, p.y, board.pieceWidth, board.pieceHeight);
+            });
+        }
+    </script>
+</body>
+</html>
